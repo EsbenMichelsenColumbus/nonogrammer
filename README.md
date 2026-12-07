@@ -44,6 +44,19 @@ Hints always use the simplest technique that makes progress:
 
 If the board has a mistake, the hint points that out first, because no reasoning is valid from a wrong board.
 
+## Continue a puzzle from a screenshot
+
+Solving a nonogram in another app or on a website and stuck? Press **Continue a puzzle from a screenshot…** on the puzzle list, or paste or drop the screenshot there. The game reads the grid, the squares already filled or marked (crosses and dots both count as marked empty), and the clue numbers. Everything happens in the browser: the picture never leaves your device.
+
+Then you check what was read:
+
+1. **Check the digits.** The clue digits aren't read by a text-recognition service. Digits that look alike are grouped, each group shows one example and a guessed digit, and you correct a wrong guess once for the whole group. Type `-` for a mark that isn't a digit.
+2. **Check the board.** Tap a clue to type it in yourself, and tap a square to step it through empty → filled → marked empty. Clues that can't be right are marked in red: an unknown digit, numbers that don't fit the line, or row and column totals that differ. Lines whose squares don't fit their clue are marked in yellow.
+
+**Play from here** solves the clues (they must have exactly one solution), saves the puzzle under *Your puzzles* with your progress, and gives a hint straight away. If the screenshot contains a mistake, the hint points it out first. That first hint isn't counted.
+
+Clean screenshots work best: crop to the puzzle, with visible grid lines and plain digits. Photos of a screen or of paper usually don't read well.
+
 ## Create puzzles
 
 **Create** opens the editor. Draw, then press **Check puzzle**. The editor only allows saving when the puzzle has exactly one solution and can be solved with the techniques above, so hints always work. If it can't be saved, the editor highlights the problem: squares that could be drawn another way, or squares where logic gets stuck. **Copy code** and **Paste code** let you share puzzles. Empty rows and columns at the edges of a drawing are removed when you save, so the puzzle is only as big as the picture.
@@ -82,9 +95,15 @@ js/quality.js     puzzle quality measures and targets
 js/puzzles.js     built-in puzzles ('#' filled, '.' empty)
 js/board.js       board rendering, drag input, zoom and touch gestures
 js/image-import.js picture to grid: sampling, threshold, clean-up
-js/app.js         library, game, hints panel, editor, settings
-tests.html        solver tests + validation of every built-in puzzle
+js/screenshot-read.js reads a screenshot: grid lines, squares, clue digits (grouped by shape)
+js/app.js         library, game, hints panel, editor, screenshot import, settings
+tests.html        solver tests, screenshot reading tests, validation of every built-in puzzle
 tools/serve.ps1   optional local web server (used for automated testing)
+tools/shot-*      screenshot reading test pictures (shot-fixtures.js draws them) and a debug page
+tools/app-shot.html, tools/make-app-shots.ps1, tools/fixtures/
+                  real screenshots of the game (light and dark) used by tests.html
 ```
+
+The screenshot tests that use the real pictures need `tests.html` opened through a local server (`tools/serve.ps1`). Opened as a file, the browser won't let the page read the pictures, so those tests are skipped.
 
 To add a built-in puzzle, add it to `js/puzzles.js`. Then open `tests.html` (through `tools/serve.ps1`, or directly in a browser) to confirm it is unique, needs no guessing and meets the quality targets.

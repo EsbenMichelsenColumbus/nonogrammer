@@ -38,7 +38,8 @@
   const evalCache = new Map();
   function prepareCustom(p) {
     // older saves may still have empty edge rows/columns: drop them like on save
-    const rows = window.NonogramPuzzles.trimRows(p.rows);
+    // (a puzzle read from a screenshot keeps its exact size, so its squares stay where they were)
+    const rows = p.imported ? p.rows : window.NonogramPuzzles.trimRows(p.rows);
     const solution = window.NonogramPuzzles.toMatrix(rows);
     return { ...p, rows, width: rows[0].length, height: rows.length, solution, builtIn: false };
   }
@@ -68,7 +69,7 @@
   let currentView = 'library';
   function show(view) {
     currentView = view;
-    ['library', 'game', 'editor'].forEach(v => { $('view-' + v).hidden = v !== view; });
+    ['library', 'game', 'editor', 'shot'].forEach(v => { $('view-' + v).hidden = v !== view; });
     document.querySelectorAll('.topbar nav [data-nav]').forEach(b => b.classList.toggle('active', b.dataset.nav === view));
     if (view === 'library') renderLibrary();
     if (view === 'editor') edBoard.fit();
@@ -957,6 +958,371 @@
   });
 
   // ===========================================================================
+  // Continue a puzzle from a screenshot
+  // ===========================================================================
+  const SHOT = window.NonogramShot;
+  const shotBoard = window.NonogramBoard.createBoard($('shot-board'), $('shot-wrap'), {
+    onStrokeStart: shotStrokeStart,
+    onStrokeEnd: () => {},
+    crosshair: () => settings.crosshair,
+    zoomBar: $('zoom-shot'),
+  });
+  // { res: what the reader found, canvas: the picture, labels: digit per group, cells: squares,
+  //   override: clues typed by hand per line, sel: selected digit group }
+  let shot = null;
+  const lineName = (type, i) => `${type === 'row' ? 'Row' : 'Column'} ${i + 1}`;
+
+  // a tap on a square steps it on: empty → filled → marked empty → empty; dragging copies that to more squares
+  const NEXT_MARK = { [UNKNOWN]: FILLED, [FILLED]: EMPTY, [EMPTY]: UNKNOWN };
+  function shotStrokeStart(r, c) {
+    if (!shot) return null;
+    const target = NEXT_MARK[shot.cells[r][c]];
+    const changed = [];
+    return {
+      visit(rr, cc) {
+        if (shot.cells[rr][cc] === target) return;
+        changed.push([rr, cc, shot.cells[rr][cc]]);
+        shot.cells[rr][cc] = target;
+        shotBoard.setCell(rr, cc, target);
+        shotCheckSoon();
+      },
+      cancel() {
+        changed.forEach(([rr, cc, v]) => { shot.cells[rr][cc] = v; shotBoard.setCell(rr, cc, v); });
+        changed.length = 0;
+        shotCheckSoon();
+      },
+    };
+  }
+
+  async function openShot(file) {
+    let loaded;
+    try { loaded = await IMG.loadImage(file); } catch (err) { toast(err.message); return; }
+    toast('Reading the screenshot…');
+    await new Promise(r => setTimeout(r, 40)); // let the message show before the work starts
+    const { img, url } = loaded;
+    const k = Math.min(1, 3200 / Math.max(img.naturalWidth, img.naturalHeight));
+    const cv = document.createElement('canvas');
+    cv.width = Math.max(1, Math.round(img.naturalWidth * k));
+    cv.height = Math.max(1, Math.round(img.naturalHeight * k));
+    const ctx = cv.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
+    ctx.drawImage(img, 0, 0, cv.width, cv.height);
+    URL.revokeObjectURL(url);
+    let res;
+    try { res = SHOT.read(SHOT.grayFromCanvas(cv)); } catch (err) { res = { ok: false, error: 'The picture could not be read.' }; }
+    if (res.ok && (res.rows > MAX_SIZE || res.cols > MAX_SIZE)) res = { ok: false, error: `The grid found is larger than ${MAX_SIZE}×${MAX_SIZE}.` };
+    if (!res.ok) { toast(res.error); return; }
+    shot = {
+      res, canvas: cv,
+      labels: res.clusters.map(c => c.guess || ''),
+      cells: res.cells.map(r => r.slice()),
+      override: { row: {}, col: {} },
+      sel: -1,
+    };
+    const base = nameFromFile(file);
+    // camera and screenshot file names (IMG 2041, Screenshot 2026-…) make poor puzzle names
+    const plain = base === 'My picture' || /^(img|image|screenshot|screen shot|skærmbillede|photo|pxl|dsc)(\b|\d|$)/i.test(base) || !/[a-z]{3}/i.test(base);
+    $('shot-name').value = plain ? `Screenshot ${res.cols}×${res.rows}` : base;
+    show('shot');
+    renderShotGroups();
+    shotBoard.build(shotDisplayClues(shotClues()), res.rows, res.cols);
+    shotBoard.renderGrid(shot.cells);
+    shotCheck();
+    drawShotPic();
+    toast(`Found a ${res.cols}×${res.rows} puzzle. Check the digits and squares.`);
+  }
+
+  /** Clues from the digit groups, with lines typed by hand taking priority. null = unknown digit. */
+  function shotClues() {
+    const read = SHOT.cluesFrom(shot.res, shot.labels);
+    const pick = (type, list) => list.map((cl, i) => (i in shot.override[type] ? shot.override[type][i] : cl));
+    return { rows: pick('row', read.rows), cols: pick('col', read.cols) };
+  }
+  const shotDisplayClues = cl => ({
+    rows: cl.rows.map(l => l.map(n => (n == null ? '?' : n))),
+    cols: cl.cols.map(l => l.map(n => (n == null ? '?' : n))),
+  });
+  const glyphOk = v => /^([0-9]+|-)$/.test(String(v).trim());
+
+  function renderShotGroups() {
+    const root = $('shot-groups');
+    root.innerHTML = '';
+    const { clusters, glyphs } = shot.res;
+    // sorted by the guessed digit, so two groups with the same guess sit side by side
+    const order = clusters.map((_, i) => i).sort((a, b) =>
+      String(clusters[a].guess).localeCompare(String(clusters[b].guess)) || clusters[b].count - clusters[a].count);
+    for (const ci of order) {
+      const cl = clusters[ci], g = glyphs[cl.glyph];
+      const box = document.createElement('label');
+      box.className = 'shot-group';
+      box.dataset.group = ci;
+      const cv = document.createElement('canvas');
+      const x0 = Math.max(0, g.x0 - 1), y0 = Math.max(0, g.y0 - 1);
+      const w = Math.min(shot.canvas.width - x0, g.x1 - g.x0 + 3), h = Math.min(shot.canvas.height - y0, g.y1 - g.y0 + 3);
+      cv.width = w; cv.height = h;
+      cv.style.objectFit = 'contain';
+      cv.getContext('2d').drawImage(shot.canvas, x0, y0, w, h, 0, 0, w, h);
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.inputMode = 'numeric';
+      input.maxLength = 3;
+      input.autocomplete = 'off';
+      input.value = shot.labels[ci];
+      input.setAttribute('aria-label', `Digit shown in this group (${cl.count} ${cl.count === 1 ? 'time' : 'times'})`);
+      box.classList.toggle('unknown', !glyphOk(input.value));
+      input.addEventListener('input', () => {
+        shot.labels[ci] = input.value.trim();
+        box.classList.toggle('unknown', !glyphOk(input.value));
+        shotUpdateClues();
+      });
+      input.addEventListener('focus', () => { selectShotGroup(ci); input.select(); });
+      const cnt = document.createElement('span');
+      cnt.className = 'cnt';
+      cnt.textContent = '×' + cl.count;
+      box.append(cv, input, cnt);
+      root.appendChild(box);
+    }
+  }
+
+  /** Highlight where one digit group is used: on the picture and on the board's clues. */
+  function selectShotGroup(ci) {
+    shot.sel = ci;
+    document.querySelectorAll('.shot-group').forEach(b => b.classList.toggle('sel', +b.dataset.group === ci));
+    shotMarkGroupLines();
+    drawShotPic();
+  }
+  function shotMarkGroupLines() {
+    shotBoard.clearClass('sel-group');
+    if (!shot || shot.sel < 0) return;
+    const uses = nums => nums.some(n => n.some(gi => shot.res.glyphs[gi].cluster === shot.sel));
+    shot.res.rowNumbers.forEach((nums, i) => { if (!(i in shot.override.row) && uses(nums)) shotBoard.lineEls('row', i)[0].classList.add('sel-group'); });
+    shot.res.colNumbers.forEach((nums, i) => { if (!(i in shot.override.col) && uses(nums)) shotBoard.lineEls('col', i)[0].classList.add('sel-group'); });
+  }
+
+  function shotUpdateClues() {
+    shotBoard.setClues(shotDisplayClues(shotClues()));
+    shotMarkGroupLines();
+    shotCheck();
+  }
+
+  let shotCheckTimer = null;
+  function shotCheckSoon() { clearTimeout(shotCheckTimer); shotCheckTimer = setTimeout(shotCheck, 120); }
+
+  /** What still needs fixing (bad: blocks playing) and lines whose squares don't fit their clue (warn). */
+  function shotProblems() {
+    const clues = shotClues();
+    const h = shot.res.rows, w = shot.res.cols;
+    const bad = [], warn = [];
+    [['row', clues.rows, w], ['col', clues.cols, h]].forEach(([type, list, len]) => list.forEach((cl, i) => {
+      const name = lineName(type, i);
+      if (cl.some(n => n == null)) bad.push({ type, i, text: `${name}: a digit is not known yet` });
+      else if (cl.reduce((a, b) => a + b, 0) + cl.length - 1 > len) bad.push({ type, i, text: `${name}: ${cl.join(' ')} doesn’t fit in ${len} squares` });
+      else if (!S.solveLineExact(cl, S.getLine(shot.cells, type, i)).ok) warn.push({ type, i, text: `${name}: the squares don’t fit the clue` });
+    }));
+    if (!bad.length) {
+      const sum = list => list.reduce((a, l) => a + l.reduce((x, y) => x + y, 0), 0);
+      const sr = sum(clues.rows), sc = sum(clues.cols);
+      if (sr !== sc) bad.push({ text: `The row clues add up to ${sr} filled squares, the column clues to ${sc}: a number is misread somewhere.` });
+    }
+    return { clues, bad, warn };
+  }
+
+  function shotCheck() {
+    if (!shot) return;
+    clearTimeout(shotCheckTimer);
+    const { bad, warn } = shotProblems();
+    shotBoard.clearClass('bad', 'warn', 'edited');
+    ['row', 'col'].forEach(type => Object.keys(shot.override[type]).forEach(i => shotBoard.lineEls(type, +i)[0].classList.add('edited')));
+    bad.forEach(p => { if (p.type) shotBoard.lineEls(p.type, p.i)[0].classList.add('bad'); });
+    warn.forEach(p => shotBoard.lineEls(p.type, p.i)[0].classList.add('warn'));
+    const el = $('shot-status');
+    const list = items => '<ul class="shot-status-list">' + items.slice(0, 6).map((p, k) =>
+      `<li>${p.text}${p.type ? ` <button type="button" class="small" data-fix="${k}">Edit</button>` : ''}</li>`).join('') +
+      (items.length > 6 ? `<li class="muted">and ${items.length - 6} more</li>` : '') + '</ul>';
+    if (bad.length) {
+      el.className = 'ed-result bad';
+      el.innerHTML = `<b>${bad.length === 1 ? 'One clue needs' : bad.length + ' things need'} fixing</b> (marked in red):` + list(bad);
+    } else {
+      el.className = 'ed-result good';
+      el.innerHTML = '<b>✓ Every clue is complete.</b> Compare them with your screenshot, then press Play.' +
+        (warn.length ? `<br><span class="small-text">Lines marked in yellow have squares that don’t fit their clue: a square may be misread (tap it to fix), a clue may be wrong, or it is a mistake in your solving, which the game will point out.</span>` + list(warn) : '');
+    }
+    const items = bad.length ? bad : warn;
+    el.querySelectorAll('[data-fix]').forEach(b => { b.onclick = () => { const p = items[+b.dataset.fix]; editShotClue(p.type, p.i); }; });
+    $('shot-play').disabled = bad.length > 0;
+  }
+
+  // ----- typing a clue by hand -------------------------------------------------
+  function parseClue(text, len) {
+    const parts = text.trim().split(/[\s,;.]+/).filter(Boolean);
+    if (parts.some(p => !/^\d+$/.test(p))) throw new Error('Use only numbers, with spaces between them.');
+    const nums = parts.map(Number).filter(n => n > 0);
+    if (nums.reduce((a, b) => a + b, 0) + nums.length - 1 > len) throw new Error(`That doesn’t fit in ${len} squares.`);
+    return nums;
+  }
+  let clueEditing = null;
+  function editShotClue(type, i) {
+    const cl = shotClues()[type === 'row' ? 'rows' : 'cols'][i];
+    clueEditing = { type, i, len: type === 'row' ? shot.res.cols : shot.res.rows };
+    $('clue-title').textContent = `${lineName(type, i)} (${clueEditing.len} squares)`;
+    $('clue-text').value = cl.map(n => (n == null ? '?' : n)).join(' ');
+    $('clue-error').hidden = true;
+    $('clue-reset').hidden = !(i in shot.override[type]);
+    const dlg = $('dlg-clue');
+    dlg.returnValue = '';
+    dlg.onclose = () => {
+      const ed = clueEditing;
+      clueEditing = null;
+      if (!ed || !shot) return;
+      if (dlg.returnValue === 'reset') delete shot.override[ed.type][ed.i];
+      else if (dlg.returnValue === 'ok') shot.override[ed.type][ed.i] = parseClue($('clue-text').value, ed.len);
+      else return;
+      shotUpdateClues();
+    };
+    dlg.showModal();
+    $('clue-text').select();
+  }
+  $('clue-ok').addEventListener('click', e => {
+    if (!clueEditing) return;
+    try { parseClue($('clue-text').value, clueEditing.len); } catch (err) {
+      e.preventDefault();
+      $('clue-error').textContent = err.message;
+      $('clue-error').hidden = false;
+    }
+  });
+  $('clue-reset').onclick = () => $('dlg-clue').close('reset');
+  // Enter means OK (the form's first submit button is Cancel)
+  $('clue-text').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('clue-ok').click(); } });
+  // a tap on a clue opens it (tracked by hand: on touch the board captures the pointer, so no click reaches the clue)
+  let clueTap = null;
+  $('shot-board').addEventListener('pointerdown', e => {
+    const d = e.target.closest('.clue');
+    clueTap = d ? { d, x: e.clientX, y: e.clientY, id: e.pointerId } : null;
+  });
+  $('shot-board').addEventListener('pointerup', e => {
+    const t = clueTap;
+    clueTap = null;
+    if (!t || t.id !== e.pointerId || Math.hypot(e.clientX - t.x, e.clientY - t.y) > 10 || !shot) return;
+    for (const type of ['row', 'col']) {
+      const n = type === 'row' ? shot.res.rows : shot.res.cols;
+      for (let i = 0; i < n; i++) if (shotBoard.lineEls(type, i)[0] === t.d) { editShotClue(type, i); return; }
+    }
+  });
+
+  /** The screenshot, with the grid and digit marks that were found drawn on top. */
+  function drawShotPic() {
+    if (!shot) return;
+    const src = shot.canvas, cv = $('shot-canvas');
+    const k = Math.min(1, 900 / src.width);
+    cv.width = Math.round(src.width * k); cv.height = Math.round(src.height * k);
+    const ctx = cv.getContext('2d');
+    ctx.drawImage(src, 0, 0, cv.width, cv.height);
+    const { xs, ys, glyphs } = shot.res;
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(230,40,40,.7)';
+    ctx.beginPath();
+    xs.forEach(x => { ctx.moveTo(x * k + 0.5, ys[0] * k); ctx.lineTo(x * k + 0.5, ys[ys.length - 1] * k); });
+    ys.forEach(y => { ctx.moveTo(xs[0] * k, y * k + 0.5); ctx.lineTo(xs[xs.length - 1] * k, y * k + 0.5); });
+    ctx.stroke();
+    glyphs.forEach(g => {
+      const sel = g.cluster === shot.sel;
+      ctx.lineWidth = sel ? 2 : 1;
+      ctx.strokeStyle = sel ? 'rgba(244,180,0,1)' : 'rgba(47,111,222,.6)';
+      ctx.strokeRect(g.x0 * k - 1, g.y0 * k - 1, (g.x1 - g.x0) * k + 2, (g.y1 - g.y0) * k + 2);
+    });
+  }
+
+  // ----- play ----------------------------------------------------------------
+  $('shot-play').onclick = () => {
+    if (!shot) return;
+    const { clues, bad } = shotProblems();
+    if (bad.length) { toast('Fix the clues marked in red first.'); return; }
+    const el = $('shot-status');
+    el.className = 'ed-result'; el.textContent = 'Solving the puzzle…';
+    $('shot-play').disabled = true;
+    setTimeout(() => {
+      try { playShot(clues); } finally { if (shot) $('shot-play').disabled = false; }
+    }, 30);
+  };
+
+  function playShot(clues) {
+    const h = shot.res.rows, w = shot.res.cols;
+    const fail = html => { shotCheck(); const el = $('shot-status'); el.className = 'ed-result bad'; el.innerHTML = html; };
+    let solution, difficulty;
+    const ls = S.logicalSolve(clues, h, w);
+    if (ls.solved) {
+      solution = ls.grid;
+      difficulty = S.rateDifficulty(ls.maxLevel || 1, ls.counts, h, w);
+    } else {
+      const cs = S.countSolutions(clues, h, w, 2, S.isBig(h, w) ? 4000 : 60000);
+      if (cs.count === 0 && cs.complete) {
+        fail('<b>These clues have no solution.</b> A number is probably misread: compare the clues with your screenshot, and fix any that differ (tap a clue to type it).');
+        return;
+      }
+      if (cs.count > 1) {
+        fail('<b>These clues have more than one solution.</b> A number is probably misread: compare the clues with your screenshot. (If they are right, the puzzle itself can’t be solved without guessing.)');
+        return;
+      }
+      if (!cs.count) {
+        fail('<b>This puzzle is too hard to check here.</b> Compare the clues with your screenshot; a misread number can make it unsolvable.');
+        return;
+      }
+      solution = cs.solutions[0];
+      difficulty = 'Needs guessing';
+    }
+    const id = 's-' + Date.now().toString(36);
+    const name = $('shot-name').value.trim() || 'Screenshot puzzle';
+    // stored exactly as read (no trimming of empty edge lines, so the squares keep their places)
+    customPuzzles.push({ id, name, rows: solution.map(r => r.map(v => (v === FILLED ? '#' : '.')).join('')), difficulty, imported: true });
+    progress[id] = { g: encodeGrid(shot.cells), t: 0, h: 0, solved: false };
+    store(KEY.custom, customPuzzles); store(KEY.progress, progress);
+    shot = null;
+    startGame(id);
+    if (checkWin()) return;
+    // tips right away: a mistake in the screenshot first, otherwise the next step (not counted as a used hint)
+    const wrong = wrongCells();
+    requestHint();
+    game.hints = 0;
+    updateButtons(); saveGame();
+    toast(wrong.length
+      ? `${wrong.length} ${wrong.length === 1 ? 'square in your screenshot is' : 'squares in your screenshot are'} wrong. The hint shows where.`
+      : 'Your marks are all correct. Here is a tip for the next step.');
+  }
+
+  $('btn-shot').onclick = () => $('shot-file').click();
+  $('shot-other').onclick = () => $('shot-file').click();
+  $('shot-file').onchange = e => {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (f) openShot(f);
+  };
+  // drop or paste a screenshot on the puzzle list (or on this screen to swap it)
+  ['library', 'shot'].forEach(v => {
+    const view = $('view-' + v);
+    view.addEventListener('dragover', e => {
+      if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
+      e.preventDefault();
+      view.classList.add('library-drop');
+    });
+    view.addEventListener('dragleave', e => { if (!view.contains(e.relatedTarget)) view.classList.remove('library-drop'); });
+    view.addEventListener('drop', e => {
+      view.classList.remove('library-drop');
+      const f = e.dataTransfer && Array.from(e.dataTransfer.files || []).find(x => /^image\//.test(x.type));
+      if (!f) return;
+      e.preventDefault();
+      openShot(f);
+    });
+  });
+  document.addEventListener('paste', e => {
+    if ((currentView !== 'library' && currentView !== 'shot') || document.querySelector('dialog[open]')) return;
+    if (e.target.closest && e.target.closest('input, textarea')) return;
+    const item = Array.from((e.clipboardData && e.clipboardData.items) || []).find(i => /^image\//.test(i.type));
+    if (!item) return;
+    e.preventDefault();
+    openShot(item.getAsFile());
+  });
+
+  // ===========================================================================
   // Settings
   // ===========================================================================
   $('btn-settings').onclick = () => {
@@ -1009,7 +1375,11 @@
   let resizeTimer = null;
   window.addEventListener('resize', () => {
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => { if (currentView === 'game') board.fit(); if (currentView === 'editor') edBoard.fit(); }, 100);
+    resizeTimer = setTimeout(() => {
+      if (currentView === 'game') board.fit();
+      if (currentView === 'editor') edBoard.fit();
+      if (currentView === 'shot' && shot) shotBoard.fit();
+    }, 100);
   });
 
   // ===========================================================================

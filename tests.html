@@ -22,6 +22,8 @@
 <script src="js/quality.js"></script>
 <script src="js/puzzles.js"></script>
 <script src="js/image-import.js"></script>
+<script src="js/screenshot-read.js"></script>
+<script src="tools/shot-fixtures.js"></script>
 <script>
 (function () {
   const S = NonogramSolver;
@@ -287,9 +289,109 @@
     check(`hints: ${total} hints from all puzzles are clean and correct`, bad === 0, sample.slice(0, 200));
   })();
 
+  // Screenshot reading: draw puzzles in progress in several styles and read them back
+  (function () {
+    const Shot = window.NonogramShot, F = window.ShotFixtures;
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    window.__shotResults = [];
+    for (const id of ['key', 'castle-2', 'cactus-3']) {
+      const p = NonogramPuzzles.PUZZLES.find(q => q.id === id);
+      Object.keys(F.STYLES).forEach((style, si) => {
+        const state = F.partialState(p.solution, 7 + si * 13 + p.width, 0.45);
+        const fx = F.draw(p.solution, state, style);
+        const name = `screenshot ${style} ${p.width}×${p.height} (${p.name})`;
+        const t0 = performance.now();
+        const res = Shot.read(Shot.grayFromCanvas(fx.canvas));
+        const ms = Math.round(performance.now() - t0);
+        if (!res.ok) { check(`${name}: read`, false, res.error); return; }
+        check(`${name}: grid size`, res.rows === p.height && res.cols === p.width, `got ${res.cols}×${res.rows}`);
+        if (res.rows !== p.height || res.cols !== p.width) return;
+        const badCells = [];
+        res.cells.forEach((row, r) => row.forEach((v, c) => { if (v !== state[r][c]) badCells.push(`${r},${c}:${v}/${state[r][c]}`); }));
+        check(`${name}: squares`, !badCells.length, `${badCells.length} wrong: ${badCells.slice(0, 6).join(' ')}`);
+        // which digit each glyph really is (nearest drawn digit)
+        const truth = res.glyphs.map(gl => {
+          const cx = (gl.x0 + gl.x1) / 2, cy = (gl.y0 + gl.y1) / 2;
+          let best = null;
+          for (const d of fx.digits) {
+            const dist = Math.hypot((d.x0 + d.x1) / 2 - cx, (d.y0 + d.y1) / 2 - cy);
+            if (!best || dist < best.dist) best = { ch: d.ch, dist };
+          }
+          return best ? best.ch : '?';
+        });
+        const labels = res.clusters.map((_, ci) => {
+          const counts = {};
+          res.glyphs.forEach((gl, gi) => { if (gl.cluster === ci) counts[truth[gi]] = (counts[truth[gi]] || 0) + 1; });
+          return Object.entries(counts).sort((a, b) => b[1] - a[1])[0][0];
+        });
+        const impure = res.glyphs.filter((gl, gi) => labels[gl.cluster] !== truth[gi]).length;
+        check(`${name}: digit groups (${res.clusters.length})`, impure === 0, `${impure} glyphs in the wrong group`);
+        check(`${name}: found every digit`, res.glyphs.length === fx.digits.length, `found ${res.glyphs.length} of ${fx.digits.length}`);
+        const clues = Shot.cluesFrom(res, labels);
+        const badLines = [];
+        clues.rows.forEach((cl, r) => { if (!same(cl, fx.clues.rows[r])) badLines.push(`row ${r + 1}: ${cl} ≠ ${fx.clues.rows[r]}`); });
+        clues.cols.forEach((cl, c) => { if (!same(cl, fx.clues.cols[c])) badLines.push(`col ${c + 1}: ${cl} ≠ ${fx.clues.cols[c]}`); });
+        check(`${name}: clues`, !badLines.length, badLines.slice(0, 4).join('; '));
+        const guessed = res.clusters.filter((cl, ci) => cl.guess === labels[ci]).length;
+        window.__shotResults.push({ name, ms, groups: res.clusters.length, guessed });
+      });
+    }
+  })();
+
+  // Turning digit groups into clues: several digits per group, "-" for a mark that isn't a digit, unknown digits
+  (function () {
+    const fake = { cols: 10, rows: 10, glyphs: [{ cluster: 0 }, { cluster: 1 }, { cluster: 2 }, { cluster: 0 }],
+      rowNumbers: [[[0], [1, 2]], [[3]]], colNumbers: [[[2]], []] };
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    let c = NonogramShot.cluesFrom(fake, ['3', '1', '-']);
+    check('screenshot clues: "-" marks are ignored', same(c.rows, [[3, 1], [3]]) && same(c.cols, [[], []]), JSON.stringify(c));
+    c = NonogramShot.cluesFrom(fake, ['3', '12', '']);
+    check('screenshot clues: an unknown digit gives null', same(c.rows[0], [3, null]) && same(c.cols[0], [null]), JSON.stringify(c));
+    c = NonogramShot.cluesFrom(fake, ['2', '1', '1']);
+    check('screenshot clues: a number too big for its line is read digit by digit', same(c.rows[0], [2, 1, 1]), JSON.stringify(c));
+  })();
+
   const unitEl = document.getElementById('unit');
   unitEl.innerHTML = '<h2>Unit tests</h2>' + results.map(r =>
     `<div class="${r.ok ? 'pass' : 'fail'}">${r.ok ? '✔' : '✘'} ${r.name}${r.ok ? '' : ' — ' + r.info}</div>`).join('');
+
+  // Screenshot reading on real pictures of the game (tools/fixtures, made by tools/make-app-shots.ps1).
+  // Pictures cannot be read from a page opened as a file, so these are skipped there.
+  window.__appShotsDone = false;
+  (async function () {
+    const Shot = window.NonogramShot, F = window.ShotFixtures;
+    const out = [];
+    for (const [id, seed] of [['castle-2', 5], ['cactus-3', 9]]) {
+      for (const theme of ['light', 'dark']) {
+        const p = NonogramPuzzles.PUZZLES.find(q => q.id === id);
+        const name = `app screenshot ${theme} (${p.name})`;
+        let g;
+        try {
+          const img = new Image();
+          img.src = `tools/fixtures/app-${id}-${theme}.png`;
+          await img.decode();
+          g = Shot.grayFromImage(img);
+        } catch (e) { out.push({ name, skip: true, info: 'picture could not be read here (open the tests through a local server)' }); continue; }
+        const res = Shot.read(g);
+        const state = F.partialState(p.solution, seed, 0.45);
+        const want = NonogramSolver.cluesFromSolution(p.solution.map(r => r.map(v => (v ? 1 : 2))));
+        if (!res.ok || res.rows !== p.height || res.cols !== p.width) {
+          out.push({ name, ok: false, info: res.ok ? `grid ${res.cols}×${res.rows}` : res.error }); continue;
+        }
+        let bad = 0;
+        res.cells.forEach((row, r) => row.forEach((v, c) => { if (v !== state[r][c]) bad++; }));
+        out.push({ name: name + ': squares', ok: !bad, info: `${bad} wrong` });
+        const clues = Shot.cluesFrom(res, res.clusters.map(c => c.guess));
+        const same = JSON.stringify(clues.rows) === JSON.stringify(want.rows) && JSON.stringify(clues.cols) === JSON.stringify(want.cols);
+        out.push({ name: name + ': clues from guessed digits', ok: same, info: 'clues differ' });
+      }
+    }
+    unitEl.innerHTML += out.map(r => r.skip
+      ? `<div>– ${r.name} — skipped: ${r.info}</div>`
+      : `<div class="${r.ok ? 'pass' : 'fail'}">${r.ok ? '✔' : '✘'} ${r.name}${r.ok ? '' : ' — ' + r.info}</div>`).join('');
+    window.__appShotResults = out;
+    window.__appShotsDone = true;
+  })();
 
   // Puzzle validation (async so the page paints first)
   setTimeout(() => {

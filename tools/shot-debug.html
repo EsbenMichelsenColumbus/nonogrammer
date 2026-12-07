@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Screenshot reader debug</title>
+<!-- Developer page: draws a test picture and shows what the screenshot reader found
+     (red: grid lines, blue: digit marks, number: the group each mark was put in). -->
+<style>
+  body { font: 13px system-ui, sans-serif; margin: 12px; background: #888; }
+  canvas { image-rendering: pixelated; display: block; margin-top: 8px; }
+  pre { background: #fff; padding: 6px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div>
+  <select id="pz"><option>key</option><option selected>castle-2</option><option>cactus-3</option></select>
+  <select id="st"></select>
+  zoom <input id="zm" type="number" value="2" min="1" max="5" style="width:3em">
+  <button id="go">Draw and read</button>
+</div>
+<pre id="out"></pre>
+<div id="pic"></div>
+<script src="../js/solver.js"></script>
+<script src="../js/puzzles.js"></script>
+<script src="../js/screenshot-read.js"></script>
+<script src="shot-fixtures.js"></script>
+<script>
+  const F = window.ShotFixtures;
+  Object.keys(F.STYLES).forEach(s => document.getElementById('st').add(new Option(s)));
+  window.dbg = function (id, style, zoom, opts) {
+    const p = NonogramPuzzles.PUZZLES.find(q => q.id === id);
+    const si = Object.keys(F.STYLES).indexOf(style);
+    const st = F.partialState(p.solution, 7 + si * 13 + p.width, 0.45);
+    const fx = F.draw(p.solution, st, style);
+    const res = NonogramShot.read(NonogramShot.grayFromCanvas(fx.canvas), opts);
+    const z = zoom || 2;
+    const cv = document.createElement('canvas');
+    cv.width = fx.canvas.width * z; cv.height = fx.canvas.height * z;
+    const ctx = cv.getContext('2d');
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(fx.canvas, 0, 0, cv.width, cv.height);
+    ctx.strokeStyle = 'rgba(255,0,0,.8)';
+    (res.xs || []).forEach(x => { ctx.beginPath(); ctx.moveTo(x * z, 0); ctx.lineTo(x * z, cv.height); ctx.stroke(); });
+    (res.ys || []).forEach(y => { ctx.beginPath(); ctx.moveTo(0, y * z); ctx.lineTo(cv.width, y * z); ctx.stroke(); });
+    ctx.strokeStyle = 'rgba(0,160,255,.9)'; ctx.fillStyle = '#d00'; ctx.font = '10px sans-serif';
+    (res.glyphs || []).forEach(g => {
+      ctx.strokeRect(g.x0 * z - 0.5, g.y0 * z - 0.5, (g.x1 - g.x0) * z + 1, (g.y1 - g.y0) * z + 1);
+      ctx.fillText(g.cluster, g.x0 * z, g.y0 * z - 1);
+    });
+    const pic = document.getElementById('pic');
+    pic.innerHTML = '';
+    pic.appendChild(cv);
+    document.getElementById('out').textContent = res.ok
+      ? `${res.cols}×${res.rows}, digit height ${res.digitHeight}, ${res.glyphs.length} marks (${fx.digits.length} drawn), groups: ` +
+        res.clusters.map((c, i) => `${i}:${c.guess}×${c.count}`).join(' ')
+      : res.error;
+    window.lastRes = res; window.lastFx = fx;
+    return res;
+  };
+  /** Read every test picture and list what went wrong (squares, mixed-up digit groups, missed digits). */
+  window.report = function (opts) {
+    const rep = [];
+    let groups = 0, wrong = 0;
+    for (const id of ['key', 'castle-2', 'cactus-3']) {
+      const p = NonogramPuzzles.PUZZLES.find(q => q.id === id);
+      Object.keys(F.STYLES).forEach((style, si) => {
+        const st = F.partialState(p.solution, 7 + si * 13 + p.width, 0.45);
+        const fx = F.draw(p.solution, st, style);
+        const res = NonogramShot.read(NonogramShot.grayFromCanvas(fx.canvas), opts);
+        if (!res.ok) { rep.push(`${style} ${id}: ${res.error}`); return; }
+        if (res.rows !== p.height || res.cols !== p.width) { rep.push(`${style} ${id}: size ${res.cols}x${res.rows}`); return; }
+        const badCells = [];
+        res.cells.forEach((row, r) => row.forEach((v, c) => { if (v !== st[r][c]) badCells.push(`${r},${c}:${v}/${st[r][c]}`); }));
+        const truth = res.glyphs.map(gl => {
+          const cx = (gl.x0 + gl.x1) / 2, cy = (gl.y0 + gl.y1) / 2;
+          let b = null;
+          for (const d of fx.digits) { const dist = Math.hypot((d.x0 + d.x1) / 2 - cx, (d.y0 + d.y1) / 2 - cy); if (!b || dist < b.dist) b = { ch: d.ch, dist, d }; }
+          return b;
+        });
+        const mixed = res.clusters.map((cl, ci) => {
+          const m = res.glyphs.map((gg, gi) => (gg.cluster === ci ? truth[gi].ch : null)).filter(x => x);
+          const cnt = {};
+          m.forEach(x => { cnt[x] = (cnt[x] || 0) + 1; });
+          if (cl.guess !== Object.entries(cnt).sort((a, b) => b[1] - a[1])[0][0]) wrong++;
+          return [...new Set(m)].join('');
+        }).filter(s => s.length > 1);
+        groups += res.clusters.length;
+        const used = new Set(truth.map(t => t.d));
+        const miss = fx.digits.filter(d => !used.has(d)).map(d => `${d.ch}@${Math.round(d.x0)},${Math.round(d.y0)}`);
+        const extra = res.glyphs.length - used.size;
+        if (mixed.length || miss.length || extra || badCells.length) {
+          rep.push(`${style} ${id}: squares ${badCells.join(' ') || 'ok'} | mixed ${mixed.join(' ') || '-'} | missing ${miss.join(' ') || '-'} | extra ${extra}`);
+        }
+      });
+    }
+    rep.push(`groups ${groups}, wrong guesses ${wrong}`);
+    return rep;
+  };
+  /** Read a saved screenshot of the game itself (tools/fixtures/app-*.png) and compare with what it shows. */
+  window.appShot = async function (id, theme, seed) {
+    const img = new Image();
+    img.src = `fixtures/app-${id}-${theme}.png`;
+    await img.decode();
+    const p = NonogramPuzzles.PUZZLES.find(q => q.id === id);
+    const state = F.partialState(p.solution, seed, 0.45);
+    const res = NonogramShot.read(NonogramShot.grayFromImage(img));
+    if (!res.ok) return res.error;
+    if (res.rows !== p.height || res.cols !== p.width) return `size ${res.cols}x${res.rows}`;
+    const bad = [];
+    res.cells.forEach((row, r) => row.forEach((v, c) => { if (v !== state[r][c]) bad.push(`${r},${c}:${v}/${state[r][c]}`); }));
+    const labels = res.clusters.map(c => c.guess);
+    const clues = NonogramShot.cluesFrom(res, labels);
+    const want = NonogramSolver.cluesFromSolution(p.solution.map(r => r.map(v => (v ? 1 : 2))));
+    const badClues = [];
+    clues.rows.forEach((cl, r) => { if (JSON.stringify(cl) !== JSON.stringify(want.rows[r])) badClues.push(`row ${r + 1}: ${cl} vs ${want.rows[r]}`); });
+    clues.cols.forEach((cl, c) => { if (JSON.stringify(cl) !== JSON.stringify(want.cols[c])) badClues.push(`col ${c + 1}: ${cl} vs ${want.cols[c]}`); });
+    window.lastRes = res;
+    return `squares: ${bad.length ? bad.join(' ') : 'ok'} | clues from guesses: ${badClues.length ? badClues.join('; ') : 'ok'} | groups ${res.clusters.map(c => c.guess + '×' + c.count).join(' ')}`;
+  };
+  document.getElementById('go').onclick = () => dbg(document.getElementById('pz').value, document.getElementById('st').value, +document.getElementById('zm').value);
+</script>
+</body>
+</html>

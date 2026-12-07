@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>App screenshot</title>
+<!-- Developer page: opens the game itself on a puzzle in progress, so tools/make-app-shots.ps1
+     can photograph it as a realistic test picture for the screenshot reader.
+     ?id=castle-2&seed=5 picks the puzzle and the (seeded) progress. -->
+<style>html, body { margin: 0; } iframe { border: 0; width: 1000px; height: 780px; display: block; }</style>
+</head>
+<body>
+<script src="../js/solver.js"></script>
+<script src="../js/puzzles.js"></script>
+<script src="shot-fixtures.js"></script>
+<script>
+  const q = new URLSearchParams(location.search);
+  const id = q.get('id') || 'castle-2', seed = +(q.get('seed') || 5);
+  const p = NonogramPuzzles.PUZZLES.find(x => x.id === id);
+  const state = ShotFixtures.partialState(p.solution, seed, 0.45);
+  const progress = {};
+  progress[id] = { g: state.map(r => r.join('')).join(''), t: 754, h: 0, solved: false };
+  localStorage.setItem('nono.v1.progress', JSON.stringify(progress));
+  localStorage.setItem('nono.v1.settings', JSON.stringify({ mistakes: 'never', crosshair: false, greyClues: true }));
+  const f = document.createElement('iframe');
+  f.src = '../index.html';
+  f.onload = () => {
+    const cards = f.contentDocument.querySelectorAll('.card');
+    cards[NonogramPuzzles.PUZZLES.indexOf(p)].click();
+  };
+  document.body.appendChild(f);
+</script>
+</body>
+</html>

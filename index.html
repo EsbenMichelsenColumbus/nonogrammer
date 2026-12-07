@@ -41,6 +41,11 @@
     <div class="library-intro">
       <h1>Pick a puzzle</h1>
       <p>Fill squares so each row and column matches its clues. The numbers give the lengths of the filled blocks, in order, with at least one empty square between blocks. Stuck? Ask for a hint and it explains the reasoning, not just the answer.</p>
+      <div class="intro-actions">
+        <button id="btn-shot" title="Read a screenshot of a nonogram you are solving somewhere else, then get tips for it">📷 Continue a puzzle from a screenshot…</button>
+        <span class="muted small-text tip-mouse">or paste or drop a screenshot here</span>
+      </div>
+      <input type="file" id="shot-file" accept="image/*" hidden>
     </div>
     <div id="library"></div>
   </section>
@@ -147,6 +152,47 @@
       </aside>
     </div>
   </section>
+
+  <!-- ======================= Screenshot import ======================= -->
+  <section id="view-shot" class="view" hidden>
+    <div class="game-head">
+      <button class="ghost" data-nav="library">← Puzzles</button>
+      <div class="game-title"><h2>Continue from a screenshot</h2><span class="muted">Check what was read, then play on with hints.</span></div>
+    </div>
+    <div class="game-layout">
+      <div class="board-col">
+        <div class="zoom-bar" id="zoom-shot">
+          <button type="button" class="small" data-zoom="out" title="Zoom out (Ctrl + mouse wheel)" aria-label="Zoom out">−</button>
+          <button type="button" class="small" data-zoom="fit" title="Fit the whole puzzle on screen">Fit</button>
+          <button type="button" class="small" data-zoom="in" title="Zoom in (Ctrl + mouse wheel)" aria-label="Zoom in">+</button>
+        </div>
+        <div id="shot-wrap" class="board-wrap">
+          <div id="shot-board" class="board shot"></div>
+        </div>
+        <details class="shot-pic">
+          <summary>Your screenshot, with what was found</summary>
+          <canvas id="shot-canvas"></canvas>
+          <p class="muted small-text">Red lines: the grid. Boxes: the clue digits (the selected digit group is highlighted).</p>
+        </details>
+      </div>
+      <aside class="side">
+        <div class="shot-step">
+          <h3><span class="step-no">1</span> Check the digits</h3>
+          <p class="muted small-text">Digits that look alike are grouped. Correct a guess once and every clue using it is fixed. Type <b>-</b> for a mark that isn’t a digit.</p>
+          <div id="shot-groups" class="shot-groups"></div>
+        </div>
+        <div class="shot-step">
+          <h3><span class="step-no">2</span> Check the board</h3>
+          <p class="muted small-text">Compare the clues and squares with your screenshot. Tap a clue to type it in. Tap a square to change it: empty → filled → marked empty.</p>
+          <div id="shot-status" class="ed-result"></div>
+        </div>
+        <label class="field">Name <input id="shot-name" type="text" maxlength="40"></label>
+        <button id="shot-play" class="primary">▶ Play from here</button>
+        <button id="shot-other">Use another screenshot…</button>
+        <p class="muted small-text">The screenshot stays on your device. Crop it to the puzzle for the best result. It works best with clear grid lines and plain digits.</p>
+      </aside>
+    </div>
+  </section>
 </main>
 
 <!-- ======================= Dialogs ======================= -->
@@ -200,6 +246,21 @@
   </form>
 </dialog>
 
+<dialog id="dlg-clue">
+  <form method="dialog">
+    <h2 id="clue-title">Row clue</h2>
+    <label class="field">The numbers in order, with spaces between them (empty or 0 for an empty line)
+      <input id="clue-text" type="text" inputmode="numeric" autocomplete="off" spellcheck="false">
+    </label>
+    <p id="clue-error" class="error" hidden></p>
+    <div class="dlg-actions">
+      <button type="button" id="clue-reset" class="left" hidden>Use what was read</button>
+      <button value="cancel">Cancel</button>
+      <button id="clue-ok" value="ok" class="primary">OK</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="dlg-image">
   <form method="dialog" class="img-dlg">
     <h2>Import a picture</h2>
@@ -244,6 +305,7 @@
 <script src="js/puzzles.js"></script>
 <script src="js/board.js"></script>
 <script src="js/image-import.js"></script>
+<script src="js/screenshot-read.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>
